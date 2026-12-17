@@ -106,11 +106,46 @@ pub fn prepare(original: &[u8]) -> Result<PreparedImage, PrepareError> {
         }
     }
 
+    let original_hash = identity_hash(original, &info);
     Ok(PreparedImage {
         info,
         bytes,
-        original_hash: blake3::hash(original),
+        original_hash,
     })
+}
+
+/// ITZBINAR: the player's binar_play.exe is build 1.0.2.1 with a few bytes changed (its own
+/// BLAKE3 below), so the per-build fixes keyed to 1.0.2.1 (the watchdog, key prompts, mips,
+/// vehicles, the Ultra GI table, early pipelines) would all be skipped as an unknown build.
+/// It is taken as 1.0.2.1 only when 1.0.2.1's code and data are where they were found: the
+/// watchdog's trap in .text and the GI range table in .data. `LARP_BUILD_ALIAS=0` turns it off.
+const BUILD_1_0_2_1_FULL: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
+const ALIASES_OF_1_0_2_1: &[&str] = &["b6d08c72f5b47faf3383c74873625835c4948832c4a159d41fe1fc96639e7e57"];
+
+fn identity_hash(original: &[u8], info: &ImageInfo) -> blake3::Hash {
+    let hash = blake3::hash(original);
+    if std::env::var("LARP_BUILD_ALIAS").is_ok_and(|v| v == "0") {
+        return hash;
+    }
+    if !ALIASES_OF_1_0_2_1.contains(&hash.to_hex().as_str()) {
+        return hash;
+    }
+    let at = |rva: u32, want: &[u8]| {
+        info.rva_to_file_offset(rva)
+            .and_then(|o| original.get(o as usize..o as usize + want.len()))
+            .is_some_and(|b| b == want)
+    };
+    const TRAP: [u8; 11] = [0xc7, 0x04, 0x25, 0x00, 0x00, 0x00, 0x00, 0x21, 0xd4, 0x8b, 0x4d];
+    // Row 1 (Medium) of the GI range table, first range: 0.75, 1.0, 0.75, 0.75.
+    let mut medium = [0u8; 16];
+    for (i, v) in [0.75f32, 1.0, 0.75, 0.75].iter().enumerate() {
+        medium[i * 4..i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    if at(0x23c_f683, &TRAP) && at(0x06b4_d760 + 0x100 + 0x80, &medium) {
+        blake3::Hash::from_hex(BUILD_1_0_2_1_FULL).unwrap_or(hash)
+    } else {
+        hash
+    }
 }
 
 /// Size of an IMAGE_IMPORT_DESCRIPTOR in the PE file.
