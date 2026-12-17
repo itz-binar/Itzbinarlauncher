@@ -1,0 +1,77 @@
+name: itzbinar build (KRD.exe)
+
+# Builds larp.exe from this fork's itzbinar branches on GitHub's Windows
+# machines and keeps it as a download (Actions > this run > Artifacts).
+on:
+  push:
+    branches: ['itzbinar-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: itzbinar-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Windows build, pipeline tests, KRD.exe
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (rust-toolchain.toml picks the version)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Pipeline tests (make.rs, eviction included)
+        run: cargo test -p larp-gpu --lib pipeline::make
+
+      - name: Text probe tests (finds the game's text, read-only)
+        run: cargo test -p larp-hle --lib textprobe
+
+      - name: Controller keys tests (Q window, R quit)
+        run: cargo test -p larp-hle --lib pad_keys
+
+      - name: Menu pictures (F10), as PNG in the log for a look without a download
+        shell: bash
+        env:
+          LARP_MENU_SHOT: ${{ github.workspace }}/menu.ppm
+        run: |
+          cargo test -p larp-hle --lib look_picture -- --ignored
+          python -m pip install --quiet pillow
+          python .github/scripts/png_to_log.py "$LARP_MENU_SHOT" MENU "$LARP_MENU_SHOT.reset.ppm" RESET "$LARP_MENU_SHOT.keys.ppm" KEYS
+
+      - name: Panel pictures (F9), as PNG in the log
+        shell: bash
+        env:
+          LARP_PANEL_PICTURES: ${{ github.workspace }}
+        run: |
+          cargo test -p larp-gpu --lib overlay::painted::tests::pictures
+          python .github/scripts/png_to_log.py "$LARP_PANEL_PICTURES/small-1920x1080.ppm" SMALL "$LARP_PANEL_PICTURES/medium.ppm" MEDIUM
+
+      - name: PR #376 PSO blob scoping test (must still pass)
+        run: cargo test -p larp-gpu --lib legacy_windows_blobs_are_ignored_and_incomplete_identity_reuses_only_memory
+
+      - name: Ultra GI table repair tests (from VODKA)
+        run: cargo test -p larp --bin larp gi_ultra
+
+      - name: Build release KRD.exe (the ITZBINAR game layer)
+        shell: bash
+        run: |
+          cargo build --release -p larp
+          cp target/release/larp.exe target/release/KRD.exe
+
+      - name: Upload KRD.exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: KRD-${{ github.sha }}
+          path: target/release/KRD.exe
+          retention-days: 30
+          if-no-files-found: error
